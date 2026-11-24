@@ -443,6 +443,40 @@
             cursor: pointer;
         }
 
+        /* Reposo por ahorro de batería */
+        #sleepOverlay {
+            position: absolute;
+            inset: 0;
+            z-index: 9;
+            display: none;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            text-align: center;
+            padding: 30px;
+            background: #000;
+            cursor: pointer;
+            user-select: none;
+        }
+        #sleepOverlay.show { display: flex; }
+        #sleepOverlay .ico { font-size: 64px; margin-bottom: 18px; }
+        #sleepOverlay h3 { color: var(--accent); margin: 0 0 10px; font-size: 24px; font-weight: 800; }
+        #sleepOverlay p { color: var(--text2); font-size: 16px; line-height: 1.6; margin: 0; }
+        #sleepOverlay .pill {
+            margin-top: 26px;
+            background: var(--accent);
+            color: #000;
+            font-weight: 800;
+            font-size: 17px;
+            padding: 14px 30px;
+            border-radius: 999px;
+            animation: pulsoReposo 1.8s ease-in-out infinite;
+        }
+        @keyframes pulsoReposo {
+            0%, 100% { transform: scale(1); }
+            50% { transform: scale(1.06); }
+        }
+
         @media (max-width: 640px) {
             #reloj { display: none; }
             #clubNombre { font-size: 13px; }
@@ -478,6 +512,13 @@
                 <div id="scanline"></div>
             </div>
             <div id="hintPill">📷 Acerque el carnet a la cámara</div>
+            <!-- Reposo por ahorro de batería: cámara apagada, tocar para volver -->
+            <div id="sleepOverlay">
+                <div class="ico">🔋</div>
+                <h3>Cámara en reposo</h3>
+                <p>Se apagó para ahorrar batería<br>tras unos minutos sin escaneos.</p>
+                <div class="pill">Tocar para reactivar</div>
+            </div>
         </div>
 
         <div id="bottombar">
@@ -940,22 +981,26 @@
         readerContainer.innerHTML = '';
         scanner = crearScanner();
 
+        // 🔋 Batería: 640x480 a 5 fps alcanza y sobra para leer un QR de
+        // cerca, y consume MUCHO menos que 1280x720 a 10 fps (cada cuadro
+        // de video se decodifica buscando códigos, eso es lo que gasta).
         const config = {
-            fps: 10,
+            fps: 5,
             // Marco de lectura grande: 72% del lado menor del visor
             qrbox: function (w, h) {
                 const edge = Math.floor(Math.min(w, h) * 0.72);
                 return { width: edge, height: edge };
             },
             videoConstraints: {
-                width: { ideal: 1280 },
-                height: { ideal: 720 }
+                width: { ideal: 640 },
+                height: { ideal: 480 }
             }
         };
 
         const onScan = (decodedText) => {
             if (scanBloqueado) return;
             scanBloqueado = true;
+            ultimoEscaneoTs = Date.now(); // 🔋 reinicia el temporizador de reposo
             try { scanner.pause(true); } catch (e) {}
             procesarQR(decodedText);
         };
@@ -970,6 +1015,19 @@
         // enumerar de nuevo (ahora los nombres vienen completos). Luego abrir
         // el escáner UNA sola vez con la cámara trasera elegida.
         (async () => {
+            // Vía rápida: si ya conocemos las cámaras (despertar del reposo
+            // o volver de segundo plano), arrancamos directo con la última
+            // usada, sin repetir todo el proceso de permisos y enumeración.
+            if (camaras.length > 0 && camaras[camaraActual]) {
+                try {
+                    await scanner.start(camaras[camaraActual].id, config, onScan, () => {});
+                    scannerActivo = true;
+                    console.log("✅ Escáner reactivado:", camaras[camaraActual].label || camaras[camaraActual].id);
+                    return;
+                } catch (e0) {
+                    console.warn('⚠️ No se pudo reabrir la cámara guardada, re-enumerando...', e0);
+                }
+            }
             try {
                 // Paso 1: desbloquear permiso y nombres de cámara
                 try {
@@ -1036,6 +1094,12 @@
 
     async function cambiarCamara() {
         if (!scanner) return;
+        // Si estaba en reposo, despertar primero (se apaga el cartel)
+        if (enReposo) {
+            enReposo = false;
+            document.getElementById('sleepOverlay').classList.remove('show');
+        }
+        ultimoEscaneoTs = Date.now();
         try {
             if (camaras.length === 0) camaras = await Html5Qrcode.getCameras();
             if (camaras.length < 2) return;
@@ -1048,15 +1112,20 @@
             readerContainer.innerHTML = '';
             scanner = crearScanner();
             const config = {
-                fps: 10,
+                fps: 5,
                 qrbox: (w, h) => {
                     const edge = Math.floor(Math.min(w, h) * 0.72);
                     return { width: edge, height: edge };
+                },
+                videoConstraints: {
+                    width: { ideal: 640 },
+                    height: { ideal: 480 }
                 }
             };
             await scanner.start(camaras[camaraActual].id, config, (t) => {
                 if (scanBloqueado) return;
                 scanBloqueado = true;
+                ultimoEscaneoTs = Date.now();
                 try { scanner.pause(true); } catch (e) {}
                 procesarQR(t);
             }, () => {});
@@ -1090,6 +1159,70 @@
         scannerActivo = false;
         iniciarEscaneo();
     }
+
+    // ---------- 🔋 Ahorro de batería (cámara en reposo) ----------
+    // Antes la cámara quedaba encendida TODO el tiempo que la página
+    // estaba abierta, y eso es lo que más batería gasta en el celular.
+    // Ahora:
+    // 1) El video va a 640x480 y 5 fps (basta para leer QRs de cerca).
+    // 2) Si la pestaña pasa a segundo plano (bloquean el teléfono o
+    //    abren otra app), la cámara se APAGA sola y se prende al volver.
+    // 3) Si pasan varios minutos sin escaneos, entra en "reposo": cámara
+    //    apagada y cartel en pantalla. Un toque la reactiva al instante.
+    let ultimoEscaneoTs = Date.now();
+    const MINUTOS_REPOSO = 3;   // minutos sin escaneos para entrar en reposo
+    let enReposo = false;
+    let reanudarAlVolver = false;
+
+    async function apagarCamara() {
+        if (scanner && scannerActivo) {
+            try { await scanner.stop(); } catch (e) {}
+            try { scanner.clear(); } catch (e) {}
+        }
+        scannerActivo = false;
+    }
+
+    async function entrarEnReposo() {
+        if (enReposo || !scannerActivo) return;
+        enReposo = true;
+        await apagarCamara();
+        document.getElementById('sleepOverlay').classList.add('show');
+        console.log('🔋 Cámara en reposo por inactividad');
+    }
+
+    function salirDeReposo() {
+        if (!enReposo) return;
+        enReposo = false;
+        document.getElementById('sleepOverlay').classList.remove('show');
+        ultimoEscaneoTs = Date.now();
+        iniciarEscaneo();
+    }
+
+    // Control cada 20 segundos
+    setInterval(() => {
+        if (!enReposo && scannerActivo &&
+            Date.now() - ultimoEscaneoTs > MINUTOS_REPOSO * 60 * 1000) {
+            entrarEnReposo();
+        }
+    }, 20000);
+
+    // Pestaña en segundo plano → apagar cámara; al volver → encender
+    document.addEventListener('visibilitychange', () => {
+        if (document.hidden) {
+            if (scannerActivo) {
+                reanudarAlVolver = true;
+                apagarCamara();
+            }
+        } else if (reanudarAlVolver) {
+            reanudarAlVolver = false;
+            if (!enReposo) {
+                ultimoEscaneoTs = Date.now();
+                iniciarEscaneo();
+            }
+        }
+    });
+
+    document.getElementById('sleepOverlay').addEventListener('click', salirDeReposo);
 
     // ---------- Modo Online (conexión con clubes.mbticket.com.ar) ----------
     let onlineCfg = JSON.parse(localStorage.getItem('mbt_online') || 'null');
