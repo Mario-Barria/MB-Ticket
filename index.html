@@ -1022,6 +1022,7 @@
                 try {
                     await scanner.start(camaras[camaraActual].id, config, onScan, () => {});
                     scannerActivo = true;
+                    usandoFrontal = false;
                     console.log("✅ Escáner reactivado:", camaras[camaraActual].label || camaras[camaraActual].id);
                     return;
                 } catch (e0) {
@@ -1048,18 +1049,32 @@
                 const candidatas = noFrontales.length > 0 ? noFrontales : camaras;
                 // Preferir la que diga back/rear/trasera/environment
                 const idxTrasera = candidatas.findIndex(c => /back|rear|trasera|environment/i.test(c.label || ''));
-                const elegida = idxTrasera >= 0 ? candidatas[idxTrasera] : candidatas[candidatas.length - 1];
-                camaraActual = camaras.indexOf(elegida);
 
-                await scanner.start(elegida.id, config, onScan, () => {});
-                scannerActivo = true;
-                console.log("✅ Escáner activo:", elegida.label || elegida.id);
+                if (idxTrasera >= 0) {
+                    // Encontramos la trasera por nombre: la usamos directo
+                    const elegida = candidatas[idxTrasera];
+                    camaraActual = camaras.indexOf(elegida);
+                    await scanner.start(elegida.id, config, onScan, () => {});
+                    scannerActivo = true;
+                    usandoFrontal = false;
+                    console.log("✅ Escáner activo:", elegida.label || elegida.id);
+                } else {
+                    // Los nombres no dicen cuál es cuál (pasa en varios
+                    // Android): en vez de elegir "la última de la lista"
+                    // (que en muchos teléfonos es la SELFIE), le pedimos
+                    // directamente al teléfono la cámara de atrás.
+                    await scanner.start({ facingMode: { ideal: 'environment' } }, config, onScan, () => {});
+                    scannerActivo = true;
+                    usandoFrontal = camaraFrontalActiva();
+                    console.log("✅ Escáner activo (facingMode environment)" + (usandoFrontal ? " — ⚠️ el teléfono abrió la selfie igual" : ""));
+                }
             } catch (e1) {
                 // Respaldo: si no se pudo enumerar, intentar con facingMode
                 console.warn("⚠️ Selección de cámara falló, probando facingMode...", e1);
                 try {
                     await scanner.start({ facingMode: "environment" }, config, onScan, () => {});
                     scannerActivo = true;
+                    usandoFrontal = camaraFrontalActiva();
                     console.log("✅ Escáner activo (facingMode)");
                 } catch (e2) {
                     console.error("❌ No se pudo iniciar la cámara:", e2);
@@ -1092,6 +1107,24 @@
         return new Html5Qrcode("reader", opciones);
     }
 
+    // Cambiar cámara = alternar entre TRASERA (para escanear) y SELFIE.
+    // Antes recorría la lista de cámaras una por una, pero los teléfonos
+    // modernos reportan 3 o 4 cámaras (gran angular, macro, etc.) y el
+    // botón "saltaba" a cualquiera o no hacía nada. Con facingMode le
+    // pedimos al teléfono directamente la de atrás o la de adelante.
+    let usandoFrontal = false;
+
+    // Devuelve true si la cámara que quedó abierta es la frontal (selfie),
+    // leyendo la pista de video real que está corriendo.
+    function camaraFrontalActiva() {
+        try {
+            const video = document.querySelector('#reader video');
+            const track = video && video.srcObject ? video.srcObject.getVideoTracks()[0] : null;
+            const fm = track && track.getSettings ? track.getSettings().facingMode : undefined;
+            return fm === 'user';
+        } catch (e) { return false; }
+    }
+
     async function cambiarCamara() {
         if (!scanner) return;
         // Si estaba en reposo, despertar primero (se apaga el cartel)
@@ -1101,16 +1134,13 @@
         }
         ultimoEscaneoTs = Date.now();
         try {
-            if (camaras.length === 0) camaras = await Html5Qrcode.getCameras();
-            if (camaras.length < 2) return;
-            const estabaActivo = scannerActivo;
             if (scannerActivo) { await scanner.stop(); scannerActivo = false; }
             scanner.clear();
-            camaraActual = (camaraActual + 1) % camaras.length;
-            // Reiniciar con la cámara específica
+            // Reiniciar con la cámara pedida
             const readerContainer = document.getElementById('reader');
             readerContainer.innerHTML = '';
             scanner = crearScanner();
+            usandoFrontal = !usandoFrontal;
             const config = {
                 fps: 5,
                 qrbox: (w, h) => {
@@ -1122,7 +1152,7 @@
                     height: { ideal: 480 }
                 }
             };
-            await scanner.start(camaras[camaraActual].id, config, (t) => {
+            await scanner.start({ facingMode: usandoFrontal ? 'user' : 'environment' }, config, (t) => {
                 if (scanBloqueado) return;
                 scanBloqueado = true;
                 ultimoEscaneoTs = Date.now();
@@ -1130,6 +1160,7 @@
                 procesarQR(t);
             }, () => {});
             scannerActivo = true;
+            console.log("🔃 Cámara:", usandoFrontal ? "selfie (frontal)" : "trasera (escanear)");
         } catch (e) {
             console.error("Error al cambiar cámara:", e);
             mostrarErrorCamara();
