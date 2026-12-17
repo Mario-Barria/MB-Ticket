@@ -984,16 +984,17 @@
         // 🔋 Batería: 640x480 a 5 fps alcanza y sobra para leer un QR de
         // cerca, y consume MUCHO menos que 1280x720 a 10 fps (cada cuadro
         // de video se decodifica buscando códigos, eso es lo que gasta).
+        // ⚠️ IMPORTANTE (bug encontrado 17-12): en esta librería, si el
+        // config trae "videoConstraints" válidos, se usan EN LUGAR de la
+        // cámara pedida y el teléfono abre la que quiera (la selfie).
+        // Por eso el config ya NO lleva videoConstraints: la cámara y el
+        // tamaño se pasan juntos con cfgCam() en cada start().
         const config = {
             fps: 5,
             // Marco de lectura grande: 72% del lado menor del visor
             qrbox: function (w, h) {
                 const edge = Math.floor(Math.min(w, h) * 0.72);
                 return { width: edge, height: edge };
-            },
-            videoConstraints: {
-                width: { ideal: 640 },
-                height: { ideal: 480 }
             }
         };
 
@@ -1020,7 +1021,7 @@
             // usada, sin repetir todo el proceso de permisos y enumeración.
             if (camaras.length > 0 && camaras[camaraActual]) {
                 try {
-                    await scanner.start(camaras[camaraActual].id, config, onScan, () => {});
+                    await scanner.start(camaras[camaraActual].id, cfgCam(config, {id: camaras[camaraActual].id}), onScan, () => {});
                     scannerActivo = true;
                     usandoFrontal = false;
                     console.log("✅ Escáner reactivado:", camaras[camaraActual].label || camaras[camaraActual].id);
@@ -1054,7 +1055,7 @@
                     // Encontramos la trasera por nombre: la usamos directo
                     const elegida = candidatas[idxTrasera];
                     camaraActual = camaras.indexOf(elegida);
-                    await scanner.start(elegida.id, config, onScan, () => {});
+                    await scanner.start(elegida.id, cfgCam(config, {id: elegida.id}), onScan, () => {});
                     scannerActivo = true;
                     usandoFrontal = false;
                     console.log("✅ Escáner activo:", elegida.label || elegida.id);
@@ -1063,7 +1064,7 @@
                     // Android): en vez de elegir "la última de la lista"
                     // (que en muchos teléfonos es la SELFIE), le pedimos
                     // directamente al teléfono la cámara de atrás.
-                    await scanner.start({ facingMode: { ideal: 'environment' } }, config, onScan, () => {});
+                    await scanner.start({ facingMode: 'environment' }, cfgCam(config, {facing: 'environment'}), onScan, () => {});
                     scannerActivo = true;
                     usandoFrontal = camaraFrontalActiva();
                     console.log("✅ Escáner activo (facingMode environment)" + (usandoFrontal ? " — ⚠️ el teléfono abrió la selfie igual" : ""));
@@ -1072,7 +1073,7 @@
                 // Respaldo: si no se pudo enumerar, intentar con facingMode
                 console.warn("⚠️ Selección de cámara falló, probando facingMode...", e1);
                 try {
-                    await scanner.start({ facingMode: "environment" }, config, onScan, () => {});
+                    await scanner.start({ facingMode: "environment" }, cfgCam(config, {facing: "environment"}), onScan, () => {});
                     scannerActivo = true;
                     usandoFrontal = camaraFrontalActiva();
                     console.log("✅ Escáner activo (facingMode)");
@@ -1082,6 +1083,14 @@
                 }
             }
         })();
+    }
+
+    // Arma el config final con la cámara Y el tamaño juntos dentro de
+    // videoConstraints (ver nota en iniciarEscaneo). sel = {id} o {facing}.
+    function cfgCam(config, sel) {
+        const v = { width: { ideal: 640 }, height: { ideal: 480 } };
+        if (sel.id) { v.deviceId = { exact: sel.id }; } else { v.facingMode = sel.facing; }
+        return Object.assign({}, config, { videoConstraints: v });
     }
 
     // Escáner con soporte para QR y códigos de barra de carnets
@@ -1146,13 +1155,9 @@
                 qrbox: (w, h) => {
                     const edge = Math.floor(Math.min(w, h) * 0.72);
                     return { width: edge, height: edge };
-                },
-                videoConstraints: {
-                    width: { ideal: 640 },
-                    height: { ideal: 480 }
                 }
             };
-            await scanner.start({ facingMode: usandoFrontal ? 'user' : 'environment' }, config, (t) => {
+            await scanner.start({ facingMode: usandoFrontal ? 'user' : 'environment' }, cfgCam(config, {facing: usandoFrontal ? 'user' : 'environment'}), (t) => {
                 if (scanBloqueado) return;
                 scanBloqueado = true;
                 ultimoEscaneoTs = Date.now();
