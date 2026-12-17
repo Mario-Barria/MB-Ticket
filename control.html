@@ -67,7 +67,7 @@
 <body>
 
 <header>
-    <h1>CONTROL <span>DGCR</span></h1>
+    <h1>CONTROL <span id="tituloLista">DGCR</span></h1>
     <div id="contador">sin lista</div>
 </header>
 
@@ -112,17 +112,31 @@ let scannerActivo = false;
 let usandoFrontal = false;
 let bloqueado = false;     // pausa entre lecturas
 
+// ---------- multi-evento ----------
+// La misma app sirve para cualquier evento: cada evento tiene su
+// propio archivo de lista en el repo (lista.csv, lista-damas.csv,
+// lista-rock.csv, etc.) y su propia URL:
+//   control.html            -> usa lista.csv
+//   control.html?lista=lista-damas.csv  -> usa ese archivo
+// Las marcas de ingreso se guardan POR EVENTO: cambiar de lista no
+// mezcla los ingresos de un evento con los de otro.
+const params = new URLSearchParams(location.search);
+const listaArchivo = params.get('lista') || 'lista.csv';
+const listaId = listaArchivo.replace(/\.csv$/i, '').replace(/[^a-z0-9-]/gi, '');
+const KEY_LISTA  = 'ctrl_lista_'  + listaId;
+const KEY_USADOS = 'ctrl_usados_' + listaId;
+
 // ---------- persistencia (el teléfono recuerda todo) ----------
 function guardarTodo() {
     try {
-        localStorage.setItem('dgcr_lista', JSON.stringify(lista));
-        localStorage.setItem('dgcr_usados', JSON.stringify(usados));
+        localStorage.setItem(KEY_LISTA, JSON.stringify(lista));
+        localStorage.setItem(KEY_USADOS, JSON.stringify(usados));
     } catch (e) { console.warn('No se pudo guardar:', e); }
 }
 function cargarGuardado() {
     try {
-        lista  = JSON.parse(localStorage.getItem('dgcr_lista')  || '{}');
-        usados = JSON.parse(localStorage.getItem('dgcr_usados') || '{}');
+        lista  = JSON.parse(localStorage.getItem(KEY_LISTA)  || '{}');
+        usados = JSON.parse(localStorage.getItem(KEY_USADOS) || '{}');
     } catch (e) { lista = {}; usados = {}; }
 }
 
@@ -167,7 +181,7 @@ function parsearCSV(texto) {
 async function intentarListaAutomatica() {
     // Intenta bajar lista.csv del mismo servidor (si Mario la subió a GitHub)
     try {
-        const r = await fetch('lista.csv', { cache: 'no-store' });
+        const r = await fetch(listaArchivo, { cache: 'no-store' });
         if (!r.ok) throw new Error('no está');
         const texto = await r.text();
         const nueva = parsearCSV(texto);
@@ -357,6 +371,7 @@ document.getElementById('btnCambiarLista').addEventListener('click', () => {
 });
 
 // ---------- go ----------
+document.getElementById('tituloLista').textContent = listaId.toUpperCase();
 cargarGuardado();
 intentarListaAutomatica();
 </script>
