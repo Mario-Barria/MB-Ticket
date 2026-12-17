@@ -1,0 +1,364 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>Control de Tickets DGCR</title>
+<script src="https://unpkg.com/html5-qrcode@2.3.4/html5-qrcode.min.js"></script>
+<style>
+    * { margin:0; padding:0; box-sizing:border-box; }
+    body {
+        background:#0a0e14; color:#e8edf5;
+        font-family:'Segoe UI', Arial, sans-serif;
+        min-height:100vh; min-height:100dvh;
+        display:flex; flex-direction:column;
+    }
+    header {
+        padding:12px 16px; display:flex; align-items:center; justify-content:space-between;
+        background:#0f141d; border-bottom:1px solid #1e2836;
+    }
+    header h1 { font-size:16px; font-weight:800; letter-spacing:1px; }
+    header h1 span { color:#009ee3; }
+    #contador { font-size:13px; font-weight:700; color:#34c77b; text-align:right; line-height:1.3; }
+
+    /* ---------- pantalla de carga de lista ---------- */
+    #setup {
+        flex:1; display:flex; flex-direction:column; align-items:center; justify-content:center;
+        padding:24px; text-align:center; gap:16px;
+    }
+    #setup h2 { font-size:20px; }
+    #setup p { color:#9aa7ba; font-size:14px; max-width:340px; line-height:1.5; }
+    .btn {
+        border:none; border-radius:12px; padding:14px 22px;
+        font-size:16px; font-weight:800; cursor:pointer;
+    }
+    .btn-azul { background:#009ee3; color:#00131c; }
+    .btn-gris { background:#1e2836; color:#e8edf5; font-size:13px; padding:10px 16px; }
+
+    /* ---------- pantalla de escaneo ---------- */
+    #scan { flex:1; display:none; flex-direction:column; }
+    #readerWrap { position:relative; background:#000; }
+    #reader { width:100%; }
+    #reader video { width:100% !important; object-fit:cover; }
+
+    /* banner de resultado grande */
+    #resultado {
+        padding:18px 16px; text-align:center; min-height:120px;
+        display:flex; flex-direction:column; justify-content:center; gap:4px;
+        background:#101820; border-top:3px solid #1e2836;
+        transition:background .15s;
+    }
+    #resultado.ok     { background:#0d3b21; border-top-color:#34c77b; }
+    #resultado.dup    { background:#4a3200; border-top-color:#ffb300; }
+    #resultado.mal    { background:#4a0f0f; border-top-color:#e74c3c; }
+    #resTitulo { font-size:26px; font-weight:900; letter-spacing:1px; }
+    #resultado.ok  #resTitulo { color:#34c77b; }
+    #resultado.dup #resTitulo { color:#ffb300; }
+    #resultado.mal #resTitulo { color:#e74c3c; }
+    #resDetalle { font-size:17px; font-weight:700; }
+    #resHora { font-size:12px; color:#9aa7ba; }
+
+    #barra {
+        display:flex; gap:8px; padding:10px 12px; background:#0f141d;
+        border-top:1px solid #1e2836; flex-wrap:wrap; justify-content:center;
+    }
+</style>
+</head>
+<body>
+
+<header>
+    <h1>CONTROL <span>DGCR</span></h1>
+    <div id="contador">sin lista</div>
+</header>
+
+<!-- ========== PANTALLA 1: CARGAR LISTA ========== -->
+<div id="setup">
+    <h2>📋 Cargar listado de tickets</h2>
+    <p id="setupMsg">Buscando el listado automáticamente…</p>
+    <button class="btn btn-azul" id="btnArchivo">📂 Elegir archivo CSV del teléfono</button>
+    <input type="file" id="fileInput" accept=".csv,text/csv" style="display:none">
+</div>
+
+<!-- ========== PANTALLA 2: ESCANEAR ========== -->
+<div id="scan">
+    <div id="readerWrap"><div id="reader"></div></div>
+    <div id="resultado">
+        <div id="resTitulo">LISTO PARA ESCANEAR</div>
+        <div id="resDetalle">Apuntá la cámara al QR del ticket</div>
+        <div id="resHora"></div>
+    </div>
+    <div id="barra">
+        <button class="btn btn-gris" id="btnCam">🔃 Cámara</button>
+        <button class="btn btn-gris" id="btnExportar">📄 Exportar</button>
+        <button class="btn btn-gris" id="btnReset">🔄 Reiniciar</button>
+        <button class="btn btn-gris" id="btnCambiarLista">📂 Otra lista</button>
+    </div>
+</div>
+
+<script>
+'use strict';
+
+// ============================================================
+// CONTROL DE TICKETS DGCR — app independiente del sistema clubes
+// Lee QRs impresos (DGCR-TK0001, DGCRVIP-TK0001, etc.) y los
+// compara contra un listado CSV (columnas: codigo,sector).
+// Funciona sin internet una vez cargada la lista y la página.
+// ============================================================
+
+let lista = {};            // codigo -> sector   (ej. "DGCR-TK0001" -> "GENERAL")
+let usados = {};           // codigo -> hora ISO de ingreso
+let scanner = null;
+let scannerActivo = false;
+let usandoFrontal = false;
+let bloqueado = false;     // pausa entre lecturas
+
+// ---------- persistencia (el teléfono recuerda todo) ----------
+function guardarTodo() {
+    try {
+        localStorage.setItem('dgcr_lista', JSON.stringify(lista));
+        localStorage.setItem('dgcr_usados', JSON.stringify(usados));
+    } catch (e) { console.warn('No se pudo guardar:', e); }
+}
+function cargarGuardado() {
+    try {
+        lista  = JSON.parse(localStorage.getItem('dgcr_lista')  || '{}');
+        usados = JSON.parse(localStorage.getItem('dgcr_usados') || '{}');
+    } catch (e) { lista = {}; usados = {}; }
+}
+
+// ---------- sonidos ----------
+let audioCtx = null;
+function initAudio() {
+    if (!audioCtx) { try { audioCtx = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) {} }
+    if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume();
+}
+function tono(freq, inicio, dur, tipo, vol) {
+    if (!audioCtx) return;
+    const osc = audioCtx.createOscillator();
+    const gain = audioCtx.createGain();
+    osc.type = tipo; osc.frequency.value = freq;
+    gain.gain.setValueAtTime(vol, audioCtx.currentTime + inicio);
+    gain.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + inicio + dur);
+    osc.connect(gain); gain.connect(audioCtx.destination);
+    osc.start(audioCtx.currentTime + inicio);
+    osc.stop(audioCtx.currentTime + inicio + dur + 0.05);
+}
+function sonidoOK()  { initAudio(); tono(880,0,0.15,'sine',0.9); tono(1320,0.13,0.25,'sine',0.9); }
+function sonidoDup() { initAudio(); tono(500,0,0.15,'square',0.5); tono(500,0.2,0.15,'square',0.5); }
+function sonidoMal() { initAudio(); tono(220,0,0.3,'square',0.55); tono(160,0.25,0.4,'square',0.55); }
+
+// ---------- parseo del CSV ----------
+function parsearCSV(texto) {
+    const lineas = texto.split(/\r?\n/);
+    const nueva = {};
+    for (const raw of lineas) {
+        const linea = raw.trim();
+        if (!linea) continue;
+        const partes = linea.split(',');
+        const codigo = (partes[0] || '').trim().toUpperCase();
+        if (!codigo || codigo === 'CODIGO') continue;   // salta encabezado
+        const sector = (partes[1] || 'GENERAL').trim().toUpperCase();
+        nueva[codigo] = sector;
+    }
+    return nueva;
+}
+
+// ---------- carga de la lista ----------
+async function intentarListaAutomatica() {
+    // Intenta bajar lista.csv del mismo servidor (si Mario la subió a GitHub)
+    try {
+        const r = await fetch('lista.csv', { cache: 'no-store' });
+        if (!r.ok) throw new Error('no está');
+        const texto = await r.text();
+        const nueva = parsearCSV(texto);
+        if (Object.keys(nueva).length === 0) throw new Error('vacía');
+        lista = nueva;
+        guardarTodo();
+        arrancar();
+    } catch (e) {
+        // No hay lista automática: ¿hay una guardada de antes?
+        if (Object.keys(lista).length > 0) {
+            arrancar();
+        } else {
+            document.getElementById('setupMsg').innerHTML =
+                'No encontré el listado automático.<br>Tocá el botón y elegí el archivo <b>CSV</b> que te pasó Kimi.';
+        }
+    }
+}
+
+document.getElementById('btnArchivo').addEventListener('click', () => {
+    document.getElementById('fileInput').click();
+});
+document.getElementById('fileInput').addEventListener('change', (ev) => {
+    const f = ev.target.files[0];
+    if (!f) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+        const nueva = parsearCSV(String(reader.result || ''));
+        if (Object.keys(nueva).length === 0) {
+            document.getElementById('setupMsg').innerHTML = '❌ Ese archivo no tiene códigos válidos.';
+            return;
+        }
+        lista = nueva;
+        guardarTodo();
+        arrancar();
+    };
+    reader.readAsText(f);
+});
+
+// ---------- arranque ----------
+function arrancar() {
+    document.getElementById('setup').style.display = 'none';
+    document.getElementById('scan').style.display = 'flex';
+    actualizarContador();
+    iniciarScanner();
+}
+
+function actualizarContador() {
+    const total = Object.keys(lista).length;
+    const ingr  = Object.keys(usados).length;
+    let g = 0, v = 0;
+    for (const c of Object.keys(usados)) {
+        if (lista[c] === 'VIP') v++; else g++;
+    }
+    document.getElementById('contador').innerHTML =
+        `Ingresaron <b>${ingr}</b> de ${total}<br>` +
+        `<span style="color:#9aa7ba;font-weight:600">Gral ${g} · VIP ${v}</span>`;
+}
+
+// ---------- escáner ----------
+const configScan = {
+    fps: 8,
+    qrbox: (w, h) => {
+        const edge = Math.floor(Math.min(w, h) * 0.7);
+        return { width: edge, height: edge };
+    }
+};
+
+async function iniciarScanner() {
+    if (scannerActivo) return;
+    document.getElementById('reader').innerHTML = '';
+    scanner = new Html5Qrcode('reader', { verbose: false });
+    try {
+        await scanner.start(
+            { facingMode: usandoFrontal ? 'user' : 'environment' },
+            configScan,
+            onScan,
+            () => {}
+        );
+        scannerActivo = true;
+    } catch (e) {
+        console.error(e);
+        document.getElementById('resTitulo').textContent = '⚠️ SIN CÁMARA';
+        document.getElementById('resDetalle').textContent = 'Aceptá el permiso de cámara y recargá la página';
+    }
+}
+
+async function cambiarCamara() {
+    usandoFrontal = !usandoFrontal;
+    if (scanner && scannerActivo) {
+        try { await scanner.stop(); } catch (e) {}
+        scannerActivo = false;
+    }
+    iniciarScanner();
+}
+document.getElementById('btnCam').addEventListener('click', cambiarCamara);
+
+// ---------- resultado de un escaneo ----------
+function onScan(texto) {
+    if (bloqueado) return;
+    bloqueado = true;
+    try { scanner.pause(true); } catch (e) {}
+    procesar(String(texto || '').trim().toUpperCase());
+    setTimeout(() => {
+        try { if (scanner && scannerActivo) scanner.resume(); } catch (e) {}
+        bloqueado = false;
+    }, 1600);
+}
+
+function procesar(codigo) {
+    const res = document.getElementById('resultado');
+    const titulo = document.getElementById('resTitulo');
+    const detalle = document.getElementById('resDetalle');
+    const hora = document.getElementById('resHora');
+    const ahora = new Date();
+    const horaTxt = ahora.toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+
+    // número visible del ticket (los dígitos del final) para cruzar con el preimpreso
+    const m = codigo.match(/(\d{3,})$/);
+    const numero = m ? m[1] : codigo;
+
+    if (lista[codigo]) {
+        if (usados[codigo]) {
+            // YA PASÓ
+            res.className = 'dup';
+            titulo.textContent = '⚠️ YA INGRESÓ';
+            detalle.textContent = `N° ${numero} · ${lista[codigo]} · pasó a las ${usados[codigo]}`;
+            hora.textContent = '';
+            sonidoDup();
+            if (navigator.vibrate) navigator.vibrate([120, 80, 120]);
+        } else {
+            // VÁLIDO
+            usados[codigo] = horaTxt;
+            guardarTodo();
+            res.className = 'ok';
+            titulo.textContent = '✅ VÁLIDO';
+            detalle.textContent = `N° ${numero} · ${lista[codigo]}`;
+            hora.textContent = 'Ingresa ' + horaTxt;
+            sonidoOK();
+            if (navigator.vibrate) navigator.vibrate(120);
+        }
+    } else {
+        // NO ESTÁ EN LA LISTA
+        res.className = 'mal';
+        titulo.textContent = '❌ NO VÁLIDO';
+        detalle.textContent = codigo.length > 24 ? codigo.slice(0, 24) + '…' : codigo;
+        hora.textContent = 'No figura en el listado';
+        sonidoMal();
+        if (navigator.vibrate) navigator.vibrate([300, 100, 300]);
+    }
+    actualizarContador();
+}
+
+// ---------- exportar resultado ----------
+document.getElementById('btnExportar').addEventListener('click', () => {
+    let csv = 'codigo,sector,hora_ingreso\n';
+    for (const c of Object.keys(usados)) {
+        csv += `${c},${lista[c] || '?'},${usados[c]}\n`;
+    }
+    const blob = new Blob(["\ufeff" + csv], { type: 'text/csv;charset=utf-8' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'ingresos-dgcr.csv';
+    a.click();
+});
+
+// ---------- reiniciar marcas ----------
+document.getElementById('btnReset').addEventListener('click', () => {
+    if (!confirm('¿Borrar TODAS las marcas de ingreso? (la lista se mantiene)')) return;
+    if (!confirm('¿Seguro? Esto es solo para hacer pruebas.')) return;
+    usados = {};
+    guardarTodo();
+    actualizarContador();
+    const res = document.getElementById('resultado');
+    res.className = '';
+    document.getElementById('resTitulo').textContent = 'LISTO PARA ESCANEAR';
+    document.getElementById('resDetalle').textContent = 'Apuntá la cámara al QR del ticket';
+    document.getElementById('resHora').textContent = '';
+});
+
+// ---------- cambiar de lista ----------
+document.getElementById('btnCambiarLista').addEventListener('click', () => {
+    if (!confirm('¿Cargar otra lista? Las marcas de ingreso se borran.')) return;
+    usados = {};
+    lista = {};
+    guardarTodo();
+    location.reload();
+});
+
+// ---------- go ----------
+cargarGuardado();
+intentarListaAutomatica();
+</script>
+</body>
+</html>
