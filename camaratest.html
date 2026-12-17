@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Test de cámara</title>
+<style>
+    body { background:#0a0e14; color:#e8edf5; font-family:'Segoe UI',Arial,sans-serif; margin:0; padding:16px; }
+    h1 { font-size:18px; }
+    #video { width:100%; max-width:480px; background:#000; border-radius:12px; display:block; margin:12px 0; }
+    #log {
+        background:#0f141d; border:1px solid #1e2836; border-radius:10px;
+        padding:12px; font-family:monospace; font-size:13px; line-height:1.7;
+        white-space:pre-wrap; word-break:break-word;
+    }
+    .btn { background:#009ee3; color:#00131c; border:none; border-radius:12px;
+           padding:14px 22px; font-size:16px; font-weight:800; cursor:pointer; margin:8px 8px 8px 0; }
+</style>
+</head>
+<body>
+<h1>🔧 Test de cámara</h1>
+<p>Mandame una captura de esta pantalla completa (video + texto de abajo).</p>
+<video id="video" autoplay playsinline muted></video>
+<button class="btn" id="btnCambiar">🔃 Cambiar cámara</button>
+<div id="log">Iniciando…</div>
+
+<script>
+'use strict';
+const logEl = document.getElementById('log');
+const video = document.getElementById('video');
+let stream = null;
+let quieroFrontal = false;
+let lineas = [];
+
+function log(t) {
+    lineas.push(t);
+    logEl.textContent = lineas.join('\n');
+}
+
+async function abrir() {
+    if (stream) { stream.getTracks().forEach(t => t.stop()); stream = null; }
+    log('---');
+    log('Pidiendo cámara: ' + (quieroFrontal ? 'SELFIE (user)' : 'TRASERA (environment)'));
+    try {
+        stream = await navigator.mediaDevices.getUserMedia({
+            video: { facingMode: quieroFrontal ? 'user' : 'environment' }
+        });
+        video.srcObject = stream;
+        const track = stream.getVideoTracks()[0];
+        const st = track.getSettings ? track.getSettings() : {};
+        log('✅ Abrió: ' + (track.label || '(sin nombre)'));
+        log('   facingMode real: ' + (st.facingMode || '(no informa)'));
+        log('   resolución: ' + (st.width || '?') + 'x' + (st.height || '?'));
+        log('   👉 Mirá el video: ¿se ve lo de AFUERA o tu cara?');
+    } catch (e) {
+        log('❌ Error: ' + e.name + ' ' + e.message);
+    }
+}
+
+async function enumerar() {
+    log('Teléfono/navegador:');
+    log('  ' + navigator.userAgent);
+    log('---');
+    try {
+        const devs = await navigator.mediaDevices.enumerateDevices();
+        const cams = devs.filter(d => d.kind === 'videoinput');
+        log('Cámaras detectadas: ' + cams.length);
+        cams.forEach((c, i) => log('  [' + i + '] ' + (c.label || '(sin nombre)')));
+    } catch (e) {
+        log('❌ No se pudieron enumerar: ' + e.message);
+    }
+    log('---');
+}
+
+document.getElementById('btnCambiar').addEventListener('click', () => {
+    quieroFrontal = !quieroFrontal;
+    abrir();
+});
+
+(async () => { await enumerar(); await abrir(); })();
+</script>
+</body>
+</html>
